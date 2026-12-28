@@ -29,6 +29,10 @@ body {
 }
 .ready #scene { opacity: 1; }
 
+/* имя и подпись поверх сцены, в полном разрешении экрана; место задаёт main.js */
+.sharp { position: fixed; left: 0; top: 0; pointer-events: none; opacity: 0; will-change: transform; }
+.ready .sharp { opacity: 1; }
+
 main { position: fixed; inset: 0; pointer-events: none; }
 
 /* Имя и подпись рисуются внутри сцены; этот текст остаётся для поиска, скринридеров и браузеров без WebGL */

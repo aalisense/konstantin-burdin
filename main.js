@@ -134,6 +134,33 @@
   const badge = { x: 0, y: 0, w: 1, h: 1, ratio: 9, tex: gl.createTexture() };
   const note = { x: 0, y: 0, w: 1, h: 1, tex: gl.createTexture() };
 
+  // Сцена считается в уменьшенном размере, и буквы в ней мылятся. Поэтому имя и подпись лежат над ней отдельными
+  // картинками в полном разрешении экрана, а в сцене рисуются, только когда их что-то закрывает (см. settle)
+  const blank = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, blank);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  let CW = 0, CH = 0, PR = 0; // размер сцены на странице и плотность экрана
+  for (const card of [note, badge]) {
+    card.sharp = document.createElement('canvas'); card.sharp.className = 'sharp'; card.sharp.setAttribute('aria-hidden', 'true');
+    canvas.after(card.sharp);
+  }
+  const zoomed = () => max(1, window.visualViewport ? visualViewport.scale : 1); // увеличили пальцами
+  // paint рисует надпись размером w на h: один раз для сцены, второй раз чёткую для страницы
+  function letter(card, w, h, paint) {
+    const vh = HALF * 2 * (CAM_Z - HEAD_Z) / CAM_Z, most = min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 4096);
+    const draw = (c, wide) => {
+      const k = min(most, wide) / w, x = c.getContext('2d');
+      c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
+      x.setTransform(k, 0, 0, k, 0, 0);
+      paint(x, k);
+      return c;
+    };
+    upload(card.tex, draw(document.createElement('canvas'), card.w * H / vh * 1.25));
+    draw(card.sharp, card.w * CH / vh * (devicePixelRatio || 1) * zoomed() * 1.5);
+    card.sharp.style.width = card.w * CH / vh + 'px'; card.sharp.style.height = card.h * CH / vh + 'px';
+  }
+
   function upload(tex, source) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -170,20 +197,17 @@
   const thin = () => '500 100px "Manrope", system-ui, sans-serif';
 
   // Подпись строкой по центру: не шире width, буквы не крупнее high
-  function drawRoles(card, width, high, color, pxPerUnit) {
+  function drawRoles(card, width, high, color) {
     ruler.font = thin();
     const ws = ROLES.map((w) => ruler.measureText(w).width), sum = ws.reduce((a, b) => a + b, 0);
     const gap = 110, w = sum + gap * 2, h = 160;
     const size = min(width / w * 100, high); // кегль в единицах сцены
-    const k = size / 100 * pxPerUnit * 1.25;
-    const c = document.createElement('canvas'), x = c.getContext('2d');
-    c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
-    x.setTransform(k, 0, 0, k, 0, 0);
-    x.font = thin(); x.fillStyle = color; x.textBaseline = 'alphabetic';
-    x.fillText(ROLES[0], 0, 105); x.fillText(ROLES[1], w - ws[1], 105);
-    x.fillRect(ws[0] + (w - ws[0] - ws[1]) / 2 - 3, 26, 6, 92);
-    upload(card.tex, c);
     card.w = size * w / 100; card.h = size * 1.6;
+    letter(card, w, h, (x) => {
+      x.font = thin(); x.fillStyle = color; x.textBaseline = 'alphabetic';
+      x.fillText(ROLES[0], 0, 105); x.fillText(ROLES[1], w - ws[1], 105);
+      x.fillRect(ws[0] + (w - ws[0] - ws[1]) / 2 - 3, 26, 6, 92);
+    });
   }
 
   function placeCenter() {
@@ -191,7 +215,7 @@
     const k = (CAM_Z - HEAD_Z) / CAM_Z, vh = HALF * 2 * k, vw = vh * aspect;
     head.h = min(vh * 0.60, vw * 0.74 / head.ratio); head.w = head.h * head.ratio;
     badge.w = min(vw * 0.59, vh * 0.43); badge.h = badge.w / badge.ratio;
-    drawRoles(note, aspect < 1 ? vw * 0.68 : head.w * 0.75, vh * 0.022, 'rgba(18,48,95,.66)', H / vh);
+    drawRoles(note, aspect < 1 ? vw * 0.68 : head.w * 0.75, vh * 0.022, 'rgba(18,48,95,.66)');
     const gap = head.h * 0.015, all = head.h + gap + badge.h + note.h;
     head.y = all / 2 - head.h / 2 + vh * (aspect < 1 ? 0.03 : -0.005); // сверху над кепкой место для счётчика
     badge.y = head.y - head.h / 2 - gap - badge.h / 2;
@@ -200,38 +224,35 @@
 
   function drawBadge() {
     // то же стекло, что у баннера .reel: размытый фон под плашкой добавляет шейдер, здесь блик, рамка, тень и буквы
-    const name = 'Konstantin Burdin', c = document.createElement('canvas'), x = c.getContext('2d');
+    const name = 'Konstantin Burdin';
     const font = '700 100px "Unbounded", system-ui, sans-serif';
-    x.font = font;
-    const m = x.measureText(name), tw = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
+    ruler.font = font;
+    const m = ruler.measureText(name), tw = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
     // размеры в «кеглях» по 100: поле под тень и плашка
     const edge = 40, pw = tw + 200, ph = 270, w = pw + edge * 2, h = ph + edge * 2, round = 92;
     badge.ratio = w / h; badge.glass = [w / 2, h / 2, pw / 2, ph / 2]; badge.round = round;
     placeCenter();
-    const vw = HALF * 2 * aspect * (CAM_Z - HEAD_Z) / CAM_Z;
-    const k = min(gl.getParameter(gl.MAX_TEXTURE_SIZE), W * badge.w / vw * 1.25) / w;
-    c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
-    x.setTransform(k, 0, 0, k, 0, 0);
     const pane = new Path2D(), around = new Path2D();
     pane.roundRect(edge, edge, pw, ph, round);
     around.rect(-w, -h, w * 3, h * 3); around.addPath(pane);
-    x.save(); // тень только снаружи
-    x.clip(around, 'evenodd');
-    x.shadowColor = 'rgba(24,66,130,.20)'; x.shadowBlur = 36 * k; x.shadowOffsetY = 8 * k;
-    x.fill(pane);
-    x.restore();
-    x.save();
-    x.clip(pane);
-    const shine = x.createLinearGradient(edge, edge, edge + ph * 1.6, edge + pw);
-    shine.addColorStop(0, 'rgba(255,255,255,.52)'); shine.addColorStop(1, 'rgba(255,255,255,.26)');
-    x.fillStyle = shine; x.fillRect(0, 0, w, h);
-    x.shadowColor = 'rgba(255,255,255,.35)'; x.shadowBlur = 50 * k; x.fillStyle = '#fff'; x.fill(around, 'evenodd');
-    x.shadowColor = 'transparent';
-    x.strokeStyle = 'rgba(255,255,255,.55)'; x.lineWidth = 9; x.stroke(pane); // видна внутренняя половина линии
-    x.restore();
-    x.fillStyle = '#12305f'; x.textBaseline = 'alphabetic'; x.font = font;
-    x.fillText(name, (w - tw) / 2 + m.actualBoundingBoxLeft, h / 2 + 36);
-    upload(badge.tex, c);
+    letter(badge, w, h, (x, k) => {
+      x.save(); // тень только снаружи
+      x.clip(around, 'evenodd');
+      x.shadowColor = 'rgba(24,66,130,.20)'; x.shadowBlur = 36 * k; x.shadowOffsetY = 8 * k;
+      x.fill(pane);
+      x.restore();
+      x.save();
+      x.clip(pane);
+      const shine = x.createLinearGradient(edge, edge, edge + ph * 1.6, edge + pw);
+      shine.addColorStop(0, 'rgba(255,255,255,.52)'); shine.addColorStop(1, 'rgba(255,255,255,.26)');
+      x.fillStyle = shine; x.fillRect(0, 0, w, h);
+      x.shadowColor = 'rgba(255,255,255,.35)'; x.shadowBlur = 50 * k; x.fillStyle = '#fff'; x.fill(around, 'evenodd');
+      x.shadowColor = 'transparent';
+      x.strokeStyle = 'rgba(255,255,255,.55)'; x.lineWidth = 9; x.stroke(pane); // видна внутренняя половина линии
+      x.restore();
+      x.fillStyle = '#12305f'; x.textBaseline = 'alphabetic'; x.font = font;
+      x.fillText(name, (w - tw) / 2 + m.actualBoundingBoxLeft, h / 2 + 36);
+    });
   }
 
   function resize() {
@@ -240,7 +261,8 @@
     const limit = sqrt(2.3e6 / (cw * ch)); // не больше ~2.3 Мпикс
     const s = min(devicePixelRatio || 1, 2, limit) * quality;
     const w = max(2, Math.round(cw * s)), h = max(2, Math.round(ch * s));
-    if (w === W && h === H) return true;
+    if (w === W && h === H && cw === CW && ch === CH && PR === devicePixelRatio) return true;
+    CW = cw; CH = ch; PR = devicePixelRatio;
     W = canvas.width = w; H = canvas.height = h;
     const newAspect = cw / ch;
     Object.values(rt).forEach((r) => r.free());
@@ -606,6 +628,24 @@
     gl.bindTexture(gl.TEXTURE_3D, null);
   }
 
+  // Точка сцены на странице, в пикселях, и сколько пикселей в единице на её глубине
+  function onPage(x, y, z) {
+    const [a, b, w] = [0, 1, 3].map((i) => VP[i] * x + VP[4 + i] * y + VP[8 + i] * z + VP[12 + i]);
+    return [(a / w + 1) / 2 * CW, (1 - b / w) / 2 * CH, CH / (2 * HALF) * CAM_Z / (CAM_Z - z)];
+  }
+  // Ставит чёткую надпись на место. false — сейчас она не годится: летим в рот или игрушка проносится перед ней
+  function settle(card, dx, dy) {
+    const [x, y, unit] = onPage(card.x + dx, card.y + dy, HEAD_Z), hw = card.w / 2 * unit, hh = card.h / 2 * unit;
+    const shown = dive === 0 && !toys.some((o) => {
+      if (o.front < 0.004 || o.mode === GONE) return false;
+      const [tx, ty, u] = onPage(...o.p), r = o.r * o.small * u * 1.35;
+      return abs(tx - x) < hw + r && abs(ty - y) < hh + r;
+    });
+    card.sharp.style.visibility = shown ? '' : 'hidden';
+    if (shown) card.sharp.style.transform = `translate3d(${(x - hw).toFixed(2)}px,${(y - hh).toFixed(2)}px,0)`;
+    return shown;
+  }
+
   function render(time) {
     camera(); zoom();
     pass(prog.cloud, rt.full, rt.sky, (u) => {
@@ -635,9 +675,10 @@
     };
     toysPass(false);
     const chin = max(head.open, head.yuck) * head.h * 0.028; // открытый рот опускает подбородок и сдвигает плашку
-    drawCard(note, false, head.ox * 0.25, head.oy * 0.25 + head.bob - chin);
+    if (!settle(note, head.ox * 0.25, head.oy * 0.25 + head.bob - chin)) drawCard(note, false, head.ox * 0.25, head.oy * 0.25 + head.bob - chin);
     blit(rt.ms.f, rt.full.f); gl.bindFramebuffer(gl.FRAMEBUFFER, rt.ms.f); // что под стеклом
-    drawCard(badge, false, head.ox * 0.45, head.oy * 0.45 + head.bob - chin);
+    const clear = settle(badge, head.ox * 0.45, head.oy * 0.45 + head.bob - chin); // стекло всегда в сцене, буквы с рамкой — если чёткой картинки не видно
+    drawCard(clear ? { ...badge, tex: blank } : badge, false, head.ox * 0.45, head.oy * 0.45 + head.bob - chin);
     if (head.ready) drawCard({ ...head, h: head.h * TALL }, true, head.ox, head.oy + head.bob + head.h * ((head.grow - 1) * 0.5 - (TALL - 1) * 0.5 * head.grow), head.tilt, head.grow);
     toysPass(true);
     blit(rt.ms.f, rt.full.f);
@@ -676,6 +717,12 @@
   history.scrollRestoration = 'manual';
   let last = 0, time = 0, slow = 0, trial = null, settled = false, frames = 0, dirty = true, lost = false;
   addEventListener('resize', () => { dirty = true; });
+  // увеличили страницу: надписи перерисовываются под новый масштаб
+  let pinch = 0, sharpAt = 1;
+  if (window.visualViewport) visualViewport.addEventListener('resize', () => {
+    clearTimeout(pinch);
+    pinch = setTimeout(() => { if (started && !lost && abs(zoomed() - sharpAt) > 0.05) { sharpAt = zoomed(); drawBadge(); } }, 160);
+  });
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; document.documentElement.classList.remove('webgl', 'ready'); });
   canvas.addEventListener('webglcontextrestored', () => location.reload());
 
